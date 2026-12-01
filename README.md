@@ -1,121 +1,174 @@
-# Coop-Credit Engine: Pipeline de Risco de Crédito com Spark
+# Coop Credit Engine
 
-![CI Status](https://github.com/ricardoribs/coop-credit-engine/actions/workflows/ci.yml/badge.svg)
-![Spark](https://img.shields.io/badge/Big%20Data-PySpark-orange?style=for-the-badge&logo=apachespark)
-![Airflow](https://img.shields.io/badge/Orchestration-Apache%20Airflow-blue?style=for-the-badge&logo=apacheairflow)
-![Tests](https://img.shields.io/badge/Tests-Pytest-green?style=for-the-badge&logo=pytest)
+![CI workflow status](https://github.com/ricardoribs/Coop-Credit-Engine/actions/workflows/ci.yml/badge.svg)
 
-> **Contexto:** Projeto de Engenharia de Dados desenvolvido para automatizar a análise de concessão e risco de crédito em uma Cooperativa, utilizando arquitetura distribuída e boas práticas de Engenharia de Dados (CI/CD, Testes Unitários e Modularização).
+A portfolio demonstration of a batch credit-risk pipeline using Apache Airflow, PySpark, and PostgreSQL. The workflow generates synthetic borrower and credit-bureau records, applies transparent rule-based checks, and stores the results for analysis.
 
----
+## Executive Summary
 
-## 1. Problema de Negócio
+The project demonstrates a modular data engineering workflow for credit-risk analysis. Airflow coordinates data generation, Spark transformations, and a PostgreSQL load. The credit rules are isolated in `src/transformations.py` and covered by unit tests.
 
-Uma Cooperativa processa milhares de solicitações de empréstimo por dia. O processo manual atrasa aprovações, aumenta erros e não escala.
+This repository uses randomly generated sample data. It does not connect to a real cooperative, credit bureau, Databricks workspace, or other external system. It is a technical demonstration, not a lending product or a validated credit model.
 
-**Objetivo:** Criar um *Decision Engine* capaz de aprovar ou reprovar crédito em segundos, cruzando:
-* Renda declarada
-* Dívidas de mercado
-* Restrições de bureaus externos
-
-Tudo num pipeline confiável e totalmente automatizado.
-
----
-
-## 2. Arquitetura do Sistema
-
-Este projeto segue boas práticas de Engenharia de Software aplicadas a dados:
-* **Código Modular:** Funções puras, testáveis e desacopladas do Airflow (`src/`).
-* **Qualidade:** Testes unitários para validar lógica de crédito antes do deploy.
-* **CI/CD:** GitHub Actions para validação contínua.
-* **Infraestrutura:** Containers reproduzíveis (Spark + Airflow).
-
-### Stack Tecnológica
-
-* **Processamento:** Apache Spark (PySpark) – *compatível com Databricks*
-* **Orquestração:** Apache Airflow 2.9
-* **Infraestrutura:** Docker/JDK integrado
-* **Qualidade:** Pytest + GitHub Actions
-
-### Diagrama de Fluxo
+## Architecture
 
 ```mermaid
-graph LR
-    A[Cadastro Cooperado] --> C{Cluster Spark}
-    B[Bureau Externo] --> C
-    C -->|Processamento| D[Motor de Regras]
-    D -->|Classificação| E[Aprovado/Reprovado]
-    E -->|Carga| F[(Data Warehouse)]
-    
-    style C fill:#ff9900,color:white
-    style F fill:#333,color:white
+flowchart LR
+    A[Airflow DAG] --> B[Generate 199 synthetic borrower records]
+    B --> C[Borrower profile CSV]
+    B --> D[Synthetic credit bureau CSV]
+    C --> E[PySpark join and rule evaluation]
+    D --> E
+    E --> F[Analysis results CSV]
+    F --> G[(PostgreSQL table: analise_credito)]
+    A -. orchestrates .-> B
+    A -. orchestrates .-> E
+    A -. orchestrates .-> G
 ```
 
----
-## Regras de Concessão (Lógica de Negócio)
-O motor de decisão aplica lógicas de negócio diretamente em Dataframes Spark:
+The current Docker Compose setup runs Airflow with `LocalExecutor` and does not define a separate Spark cluster. The Spark session runs as part of the Airflow task environment.
 
- **1. Cálculo de Capacidade:** 
- O limite da parcela não pode exceder 30% da renda mensal.
+## Credit Decision Rules
 
- **2. Hard Rules (Reprovação Automática):**
+The DAG is named `coop_credit_pipeline_v2` and runs three tasks in sequence:
 
-    • Cliente com restrição ativa no Bureau Externo (SPC/Serasa).
+1. `gerar_dados` creates 199 synthetic borrower records and 199 synthetic bureau records, then writes them to `/tmp/clientes_interno.csv` and `/tmp/bureau_externo.csv`.
+2. `motor_spark_modular` joins the files by `cliente_id`, calculates a suggested installment capacity, and assigns a decision status.
+3. `carga_dw` writes the result to the PostgreSQL table `analise_credito`.
 
-    • Endividamento total de mercado superior a 10x a renda mensal.
+The transformation in `src/transformations.py` applies these rules:
 
- **Exemplo de Código Modularizado (src/transformations.py)**
+- `limite_parcela_segura` is calculated as 30% of `renda_mensal`.
+- A record is marked `REPROVADO_RISCO` if `restricao_spc` is `S` or `divida_total_mercado` is greater than 10 times `renda_mensal`.
+- All other records are marked `APROVADO`.
 
-```def aplicar_regras_credito(df):
-    return df.withColumn(
-        "status_analise",
-        when(
-            (col("restricao_spc") == "S") | 
-            (col("divida_total_mercado") > (col("renda_mensal") * 10)), 
-            lit("REPROVADO_RISCO")
-        ).otherwise(lit("APROVADO"))
-    )
+The installment capacity is an output metric; the current code does not compare it with a requested installment when assigning the decision status. Each DAG run replaces the `analise_credito` table and generates new random input data.
+
+## Technology Stack
+
+- Apache Airflow 2.9.1 for orchestration
+- Apache Spark through PySpark for DataFrame transformations
+- PostgreSQL 13 for Airflow metadata and pipeline output
+- Python, pandas, and pytest
+- Docker Compose for the local environment
+- GitHub Actions for continuous integration
+
+## Repository Structure
+
+```text
+Coop-Credit-Engine/
+|-- .github/workflows/ci.yml   # Automated test workflow
+|-- dags/credit_risk_etl.py    # Airflow DAG and pipeline tasks
+|-- docs/adr/                  # Architecture decision record
+|-- src/transformations.py     # Modular credit decision rules
+|-- tests/                     # PySpark unit tests
+|-- Dockerfile                 # Airflow image with Java and data dependencies
+|-- docker-compose.yaml        # Airflow and PostgreSQL services
+|-- requirements.txt           # Python dependencies
+|-- Makefile                   # Common setup, test, format, and cleanup commands
+|-- airflow.PNG                # Airflow graph screenshot
+|-- resultado.PNG              # Sample database result screenshot
+`-- README.md
 ```
 
-## Estrutura do Projeto Profissional
+## Run with Docker Compose
 
-```coop-credit-engine/
-├── .github/workflows/   # Pipeline de CI/CD (GitHub Actions)
-├── dags/                # Orquestração do Airflow
-├── docs/                # Documentação e ADRs
-├── src/                 # Código Fonte (Lógica Pura Spark)
-├── tests/               # Testes Unitários Automatizados
-├── docker-compose.yaml  # Infraestrutura como Código
-├── Makefile             # Automação de comandos
-└── README.md            # Documentação Geral
+### Requirements
+
+- Git
+- Docker Engine with the Docker Compose plugin, or Docker Desktop with Compose enabled
+- Local ports `8080` and `5432` available
+
+Clone the repository and start the services:
+
+```bash
+git clone https://github.com/ricardoribs/Coop-Credit-Engine.git
+cd Coop-Credit-Engine
+docker compose up --build -d
 ```
 
-## Evidências de Execução
+Open [http://localhost:8080](http://localhost:8080) and sign in with the local demonstration account:
 
-### 1. Pipeline de Dados (Airflow)
-Fluxo completo de ingestão, processamento Spark e carga no DW executado com sucesso.
-![Fluxo Airflow](https://github.com/ricardoribs/Coop-Credit-Engine/blob/main/airflow.PNG)
+- Username: `airflow`
+- Password: `airflow`
 
-### 2. Resultado da Análise (Data Warehouse)
-Consulta final demonstrando a aplicação das regras. Note que clientes com dívidas altas ou restrições foram automaticamente classificados como `REPROVADO_RISCO`.
-![Tabela SQL](https://github.com/ricardoribs/Coop-Credit-Engine/blob/main/resultado.PNG)        
+### Configure the PostgreSQL Connection
 
+The DAG expects an Airflow connection with ID `airflow_db`. The Compose file does not create this connection automatically.
 
-## Como Executar
+In Airflow, open **Admin > Connections** and add a connection with these values:
 
-**1. Pré-requisitos**
- • Docker & Docker Compose
+| Field | Value |
+| --- | --- |
+| Connection Id | `airflow_db` |
+| Connection Type | `Postgres` |
+| Host | `postgres` |
+| Database | `airflow` |
+| Username | `airflow` |
+| Password | `airflow` |
+| Port | `5432` |
 
-**2. Rodar o Pipeline Completo**
- docker-compose up --build
+### Trigger the Pipeline
 
-Acesse:
-Airflow: http://localhost:8080
+The DAG has no schedule and is paused by default. Find `coop_credit_pipeline_v2` in the Airflow UI, unpause it, and select **Trigger DAG**.
 
-Login/Senha: airflow / airflow
+After a successful run, inspect the result counts from the PostgreSQL container:
 
-**3. Rodar Testes sem Docker**
-pip install -r requirements.txt
+```bash
+docker compose exec postgres psql -U airflow -d airflow -c "SELECT status_analise, COUNT(*) FROM analise_credito GROUP BY status_analise;"
+```
+
+To stop the services and keep the database volume:
+
+```bash
+docker compose down
+```
+
+To also remove the database volume and its stored data:
+
+```bash
+docker compose down -v
+```
+
+## Run the Unit Tests Locally
+
+Local test execution requires Python dependencies from `requirements.txt` and Java 17 for PySpark. The GitHub Actions workflow uses Python 3.10 and Java 17.
+
+Install the dependencies:
+
+```bash
+python -m pip install -r requirements.txt
+```
+
+On Linux or macOS, set the project root on `PYTHONPATH` when running pytest:
+
+```bash
+PYTHONPATH=. pytest tests/ -v
+```
+
+In PowerShell:
+
+```powershell
+$env:PYTHONPATH = (Get-Location).Path
 pytest tests/ -v
+```
 
+The CI workflow runs these tests on pushes and pull requests targeting `main`.
 
+## Demonstration Evidence
+
+### Airflow DAG
+
+![Airflow DAG execution graph](airflow.PNG)
+
+### Sample database output
+
+![Sample credit analysis output](resultado.PNG)
+
+## Scope and Limitations
+
+- The input data is synthetic and regenerated randomly on each run.
+- The bureau data is simulated; no external bureau or customer system is integrated.
+- The decision is based on two fixed rules. The project does not train or validate a statistical or machine-learning credit model.
+- The output is not suitable for real lending decisions. A production system would require data governance, security controls, model and policy validation, monitoring, auditability, and appropriate fairness and regulatory reviews.
+- The Compose configuration uses demonstration credentials and exposes PostgreSQL on port `5432`. Do not use these defaults with real or sensitive data.
